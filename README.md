@@ -131,6 +131,7 @@ These replies come from the native run, which uses the same arithmetic the guest
 | proof size | 412,800 bytes, whatever it holds |
 | checking a proof | about 0.5 s on a laptop, no GPU, no model |
 | full pipeline on real segments (earlier guest) | positions 0..8 in 313.6 s, 1,015..1,022 in 589.9 s |
+| the benchmark's tamper checks on our proofs (`results/board-checks.md`) | 13 of 13 pass |
 
 **Cost of one segment** (`results/plan.md`), from ZisK's planner, for a segment holding one position:
 
