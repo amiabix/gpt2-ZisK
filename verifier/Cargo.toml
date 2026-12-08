@@ -1,0 +1,18 @@
+[package]
+name = "gpt2-verify"
+version = "0.1.0"
+edition = "2024"
+description = "Checks GPT-2 segment proofs without the model, the GPU or anything secret"
+
+[workspace]
+
+[[bin]]
+name = "verify"
+path = "src/main.rs"
+
+[dependencies]
+# Only the request format (`claim`), the token count and the model fingerprint come from here
+gpt2 = { path = "../gpt2" }
+serde_json = "1"
+sha2 = "0.10"
+zisk-verifier = { git = "https://github.com/amiabix/zisk", rev = "41c591c0131fbeded7e728df9e2fea3d8fede1d5" }

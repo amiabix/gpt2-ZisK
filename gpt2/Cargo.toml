@@ -1,0 +1,27 @@
+[package]
+name = "gpt2"
+version = "0.1.0"
+edition = "2024"
+description = "GPT-2 small with its original FP32 weights, proven one segment at a time in ZisK"
+
+# Built on its own (not part of a larger workspace), so the guest build and the native tools
+# resolve exactly the dependencies pinned in this crate's Cargo.lock.
+[workspace]
+
+[lib]
+name = "gpt2"
+
+[dependencies]
+libm = "=0.2.16"
+
+# ZisK with the dot_f32 precompile: https://github.com/amiabix/zisk, branch task/dot-fp32-bucket.
+# The native tools use its reference dot product and the guest calls the precompile, both from
+# the same commit.
+[target.'cfg(not(target_os = "zkvm"))'.dependencies]
+libc = "0.2"
+serde_json = "1"
+sha2 = "0.10"
+zisk-definitions = { git = "https://github.com/amiabix/zisk", rev = "41c591c0131fbeded7e728df9e2fea3d8fede1d5" }
+
+[target.'cfg(target_os = "zkvm")'.dependencies]
+ziskos = { git = "https://github.com/amiabix/zisk", rev = "41c591c0131fbeded7e728df9e2fea3d8fede1d5", features = ["zisk-embedded-dlmalloc-alloc"] }

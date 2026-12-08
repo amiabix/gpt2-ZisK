@@ -1,0 +1,6 @@
+target/
+/.cargo/
+*.stdin
+model.fp32
+model.safetensors
+runs/

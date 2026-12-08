@@ -1,0 +1,41 @@
+{
+  "source": "native inference",
+  "board_revision": "5063f86daaa9ca05107632db6ea1382393077c58",
+  "prefix_per_prompt": [
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512,
+    512
+  ],
+  "mean_prefix": 512,
+  "damaged_control_test": "held",
+  "thresholds": {
+    "green": {
+      "threshold": "T_green",
+      "value": 275.03333333333336,
+      "n": 15,
+      "p": 6.103515625e-05,
+      "method": "exact",
+      "seed": null
+    },
+    "upper": {
+      "threshold": "T_upper",
+      "value": 37.13333333333333,
+      "n": 15,
+      "p": 6.103515625e-05,
+      "method": "exact",
+      "seed": null
+    }
+  }
+}
