@@ -1,0 +1,5 @@
+# Folds the segment proofs of one request into a single proof (ZisK's recurser).
+# Only proofs of our guest are accepted as leaves; see circuits/aggregate.circom for the stitch.
+programs = ["segment"]
+aggregate-publics = "circuits/aggregate.circom"
+n-publics-agg = 26

@@ -5,11 +5,15 @@
 //!     verify check-segment EXPECTED.public PROOF                    # one proof, against its outputs
 //!     verify request MODEL_SHA256 PROMPT.json REPLY.json PROOF...   # a whole request, in order
 //!
+//! A request's proofs can be the segment proofs in order, or one proof that folds them all
+//! (ZisK's recurser, `gpt2/aggregations/segments.toml`). A fold carries the same outputs as a
+//! segment, for the whole range it covers, so both are checked the same way.
+//!
 //! MODEL_SHA256 is the commitment to the weights: the SHA-256 of the model file, in hex. It comes
 //! from the caller, who decides which model they trust (for the pinned GPT-2 it's in
 //! `gpt2/model.digest`). Two keys are baked in from `keys/`: the final key of the ZisK setup with
-//! dot_f32, and the program key of our guest. A proof made with any other setup or program is
-//! rejected.
+//! dot_f32, and the program key of our guest; and the key of the recurser that folds our
+//! segments. A proof made with any other setup, program or recurser is rejected.
 use gpt2::{VOCAB, claim};
 use sha2::{Digest, Sha256};
 use std::{env, fs};
@@ -18,6 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const FINAL_KEY: &str = include_str!("../../keys/final-key.json");
 const PROGRAM_KEY: &str = include_str!("../../keys/program-key.json");
+const RECURSER_KEY: &str = include_str!("../../keys/recurser-key.json");
 
 fn tokens(path: &str) -> Result<Vec<u32>> {
     let ids: Vec<u32> = serde_json::from_slice(&fs::read(path)?)?;
@@ -40,20 +45,34 @@ fn request_digest(model_sha256: &str, prompt: &[u32], reply: &[u32]) -> Result<[
     Ok(Sha256::digest(claim(&model, prompt, reply)).into())
 }
 
-/// Checks one proof file and returns the 256 bytes of public output it proves.
+/// Checks one proof file, a segment or a fold of segments, and returns the 256 bytes of public
+/// output it proves.
 fn check_proof(path: &str) -> Result<Vec<u8>> {
     let setup: [u64; 4] = serde_json::from_str(FINAL_KEY)?;
     let program: [u64; 4] = serde_json::from_str(PROGRAM_KEY)?;
+    let recurser: [u64; 4] = serde_json::from_str(RECURSER_KEY)?;
     let saved = zisk_verifier::decode_saved(&fs::read(path)?)
         .map_err(|e| format!("invalid proof file: {e:?}"))?;
-    if saved.proof.hash != "blake3" || saved.proof.compressed || saved.claimed_vadcop_vk != setup {
+    if saved.proof.hash != "blake3" || saved.proof.compressed {
         return Err("this proof wasn't made with the dot_f32 setup in keys/".into());
     }
-    let verified = zisk_verifier::verify(&saved.proof, &setup)?;
-    if verified.is_aggregate != Some(false) || verified.program_vk != program {
+    // A segment verifies under the setup's key and names our guest; a fold verifies under the
+    // recurser's key and names that same key as its domain, so every proof folded into it, at
+    // any depth, came from this recurser and, at the leaves, from our guest.
+    let (key, identity, aggregate) = if saved.claimed_vadcop_vk == setup {
+        (setup, program, false)
+    } else if saved.claimed_vadcop_vk == recurser {
+        (recurser, recurser, true)
+    } else {
+        return Err("this proof wasn't made with the dot_f32 setup or our recurser".into());
+    };
+    let verified = zisk_verifier::verify(&saved.proof, &key)?;
+    if verified.is_aggregate != Some(aggregate) || verified.program_vk != identity {
         return Err("this proof is for a different program".into());
     }
-    let outputs = verified.outputs_u32().ok_or("invalid proof outputs")?;
+    // A fold's outputs are field elements; ours are copied u32 slots, so each must fit
+    let outputs = verified.outputs.iter().map(|&w| u32::try_from(w));
+    let outputs: Vec<u32> = outputs.collect::<std::result::Result<_, _>>()?;
     Ok(outputs.iter().flat_map(|w| w.to_le_bytes()).collect())
 }
 
