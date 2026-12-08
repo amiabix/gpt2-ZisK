@@ -2,6 +2,7 @@
 name = "gpt2"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "GPT-2 small with its original FP32 weights, proven one segment at a time in ZisK"
 
 # Built on its own (not part of a larger workspace), so the guest build and the native tools

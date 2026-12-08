@@ -15,9 +15,10 @@ A few things worth knowing up front:
   the benchmark's own scorer.
 - **The proofs are hash-based (STARKs).** There's no trusted setup and nothing secret: the keys are
   generated from public code, and you can rebuild them yourself and get the same bytes.
-- **Status:** real GPU proofs work: one position of the benchmark prompt proves in about 4.5
-  minutes on an RTX 5090, and the whole pipeline (split, prove, check) has run on real segments.
-  A complete 512-token reply hasn't been proven end to end yet; we estimate 8 to 10 GPU-hours.
+- **Status:** real GPU proofs work: one position of the benchmark prompt proves in 3.5 to 4.5
+  minutes on an RTX 5090, 14 positions in one proof in under 14 minutes, and the whole pipeline
+  (split, prove, check) has run on real segments. A complete 512-token reply hasn't been proven
+  end to end yet; we estimate 10 to 11 GPU-hours on one 5090.
 
 ## How it works, in one picture
 
@@ -89,8 +90,8 @@ and rounds once at the end. Ordinary float code rounds after every addition inst
 is a little more accurate and gives one well-defined answer, and on the benchmark it chooses
 exactly the same tokens as the reference.
 
-Two smaller changes made each position cheaper on top of that, up to 3× at the late positions. The key/value cache is read
-where it sits instead of being copied, and `e^x` (in softmax) and GELU's `tanh` are computed with
+Two smaller changes made each position cheaper on top of that, up to 3× at the late positions.
+The key/value cache is read where it sits instead of being copied, and `e^x` (in softmax) and GELU's `tanh` are computed with
 whole-number maths instead of emulated floats, within 1 and 2 units in the last place. The replies
 didn't change by a single byte.
 
@@ -127,11 +128,17 @@ These replies come from the native run, which uses the same arithmetic the guest
 
 | | |
 |---|---|
-| last position of the benchmark prompt (current guest) | **271.3 s** |
+| first position of the benchmark prompt | 197.4 s |
+| last position of the benchmark prompt | **271.3 s** |
+| 14 late positions in one proof (1,009..1,022, 3.56 B steps) | 819.4 s |
 | proof size | 412,800 bytes, whatever it holds |
 | checking a proof | about 0.5 s on a laptop, no GPU, no model |
 | full pipeline on real segments (earlier guest) | positions 0..8 in 313.6 s, 1,015..1,022 in 589.9 s |
-| the benchmark's tamper checks on our proofs (`results/board-checks.md`) | 13 of 13 pass |
+
+**Tamper checks** (`results/board-checks.md`): the benchmark's checks, run with our verifier on
+our proofs. **13 of 13 pass**: honest proofs are accepted; a proof made with one changed weight,
+a changed prompt or reply token, a flipped byte or a cut-short proof are all rejected; and checking
+needs no model file and no GPU.
 
 **Cost of one segment** (`results/plan.md`), from ZisK's planner, for a segment holding one position:
 
@@ -141,17 +148,20 @@ These replies come from the native run, which uses the same arithmetic the guest
 | position 1,022 | 303,215,602 | 141 G | hashing model + caches, 89 G |
 
 The hashing is paid once per segment, whatever its length, so longer segments make each position
-cheaper. One segment holds at most about 4.3 billion steps (a limit in ZisK's GPU prover).
+cheaper. One segment holds at most about 4.3 billion steps on a 32 GB card (a limit in ZisK's GPU
+prover; raising its chunk cap just hits the next one, the planner's GPU memory).
 
 ## Reproduce it
 
 You need Rust, about 600 MB for the model, and for the proving key about 20 GB of disk and an
 hour on a 32-core machine. Proving needs an NVIDIA GPU (we use an RTX 5090).
 
-**1. Get the model and convert it.** The converter checks both files' fingerprints.
+**1. Build the native tools, get the model and convert it.** The converter checks both files'
+fingerprints.
 ```sh
+(cd gpt2 && cargo build --release) && (cd verifier && cargo build --release)
 curl -fL -o model.safetensors https://huggingface.co/openai-community/gpt2/resolve/607a30d783dfa663caf39e06633721c8d4cfcd7e/model.safetensors
-cd gpt2 && cargo run --release --bin prepare -- ../model.safetensors ../model.fp32
+gpt2/target/release/prepare model.safetensors model.fp32
 # prints: model sha256 c4bad49dbe0d67c054a1d57e9b49b69e9f3d61b8902333954c70e1905eaddb2f
 ```
 
@@ -196,6 +206,11 @@ ZISK_PROVER=zisk/target/release/cargo-zisk-dev SEGMENT_ELF=... PROVING_KEY=keydi
   gpt2/target/release/segments worker model.fp32 run 0 1 scripts/prove-segment.sh verifier/target/release/verify
 verifier/target/release/verify request "$(cat gpt2/model.digest)" prompt.json run/reply.json run/segment-*/proof.bin
 ```
+`verify` takes the model's SHA-256 from you rather than from the proofs, so you decide which
+weights you trust; `gpt2/model.digest` holds the one for the published GPT-2.
+
+**6. Rerun the tamper checks** on your own proofs with `scripts/board-checks.py` (usage at the
+top of the file).
 
 ## What's in here
 
@@ -204,8 +219,8 @@ gpt2/        the model (lib.rs), the guest (bin/segment.rs) and the native tools
              prepare (converter), bench (fidelity), segments (orchestrator), check-segment
 verifier/    `verify`: checks proofs with the two keys baked in
 keys/        the final key, the program key and the hash of every proving-key file
-scripts/     key setup, the prover wrapper, the board's scorer
-results/     fidelity replies and score, GPU proof times, step counts and plans
+scripts/     key setup, the prover wrapper, the board's scorer, the tamper checks
+results/     fidelity replies and score, GPU proof times, tamper checks, step counts and plans
 docs/        how dot_f32 works
 ```
 
@@ -216,5 +231,12 @@ docs/        how dot_f32 works
 | Fidelity | 512/512 natively, with the same arithmetic the proofs check; counts once the proofs are in |
 | Integrity | a STARK with a stated soundness target; the exact number for this key is still to be computed |
 | Trust assumptions | hashes only: no trusted setup, no secret, keys rebuildable from public code |
+| Verify without weights | yes: `verify` needs no model file and no GPU |
+| Cost | about 10 to 11 GPU-hours per reply on a 5090 (estimate); well over the rung's $40 session cap today |
 | Confidentiality | not provided: the proofs don't hide the weights |
 | Formal verification | not attempted |
+
+## Licence
+
+MIT or Apache-2.0, at your choice ([`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE)),
+the same as ZisK.

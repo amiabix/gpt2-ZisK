@@ -2,6 +2,7 @@
 name = "gpt2-verify"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "Checks GPT-2 segment proofs without the model, the GPU or anything secret"
 
 [workspace]

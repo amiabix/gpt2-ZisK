@@ -9,7 +9,10 @@ checks in about half a second on a laptop with no GPU.
 
 | what | positions | steps | proof time |
 |---|---|---|---|
+| board prompt #1 | 0 | 95 M | 197.4 s |
 | board prompt #1, last position | 1,022 | 303 M | **271.3 s** |
+| board prompt #1, 14 positions in one proof | 1,009..1,022 | 3.56 B | 819.4 s |
+| board prompt #1, 23 positions, ZisK's GPU chunk cap raised to 2^16 | 1,000..1,022 | 5.79 B | failed: GPU planner's operations pool full (32 GB card) |
 
 ## Earlier guest (sha256 `da1f3074…2132`, before the in-place cache and the faster `e^x`/GELU)
 
@@ -26,6 +29,10 @@ The two late inputs carry key/value caches from an earlier run, not from `segmen
 time correctly but aren't links of one chained request. The harness rows are real links: their
 inputs come from `segments prepare` for board prompt #1.
 
-From these runs a proof costs roughly 210 s fixed (mostly the hashing) plus about 115 s per
-billion steps. That puts a whole reply at about 8 to 10 GPU-hours on this card with the current
-guest (an estimate, until a full reply is proven).
+With the current guest a proof costs roughly 220 s fixed (mostly the hashing) plus about 168 s
+per billion steps. A whole reply is about 138 billion steps in about 69 proofs, so about 10 to 11
+GPU-hours on this card (an estimate, until a full reply is proven).
+
+Raising ZisK's GPU chunk cap (`MEM_GPU_MAX_META_CHUNKS`) alone doesn't make bigger proofs possible
+on a 32 GB card: the next limit is the GPU memory planner's operations pool, sized from what's
+left of GPU memory. So on this card one proof stays at about 4.3 billion steps.
