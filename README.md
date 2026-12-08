@@ -26,17 +26,23 @@ the key/value cache so they only fit together one way
 
 ```mermaid
 flowchart LR
-    P[prompt] --> N[run GPT-2 natively<br/>reply + key/value history]
-    N --> S1[segment 1<br/>positions 0..k]
-    N --> S2[segment 2<br/>positions k..m]
-    N --> S3[...]
-    S1 --> G1[guest in ZisK<br/>proof 1]
-    S2 --> G2[guest in ZisK<br/>proof 2]
-    S3 --> G3[proof ...]
-    G1 --> V{verify<br/>prompt + reply + proofs}
-    G2 --> V
-    G3 --> V
-    V --> OK[✓ this model wrote this reply]
+    P(["prompt"]) --> N["native run<br/><small>reply + key/value history</small>"]
+    N --> Z
+    subgraph Z ["proven in ZisK"]
+        direction LR
+        S1["segment 1<br/><small>positions 0..16</small>"] -->|cache hash| S2["segment 2<br/><small>16..32</small>"] -->|cache hash| S3["… segment 69<br/><small>..1,023</small>"]
+    end
+    Z --> V{{"verify<br/><small>no GPU · no weights</small>"}}
+    Z -.->|fold, next| F(["one proof<br/>per reply"]) -.-> V
+    V --> OK(["✓ GPT-2 wrote<br/>this reply"])
+
+    classDef trusted fill:#e6f7ee,stroke:#1f9d55,color:#0b3d22,stroke-width:1.5px
+    classDef untrusted fill:#f1f3f5,stroke:#8a939c,color:#2b3137,stroke-dasharray:4 3
+    classDef done fill:#1f9d55,stroke:#1f9d55,color:#ffffff
+    class S1,S2,S3,V trusted
+    class P,N,F untrusted
+    class OK done
+    style Z fill:transparent,stroke:#1f9d55,stroke-width:1px,color:#1f9d55
 ```
 
 The native run just saves time by handing each segment the cache it starts from, a proof trusts
@@ -49,21 +55,23 @@ The guest is the program ZisK proves, `gpt2/src/bin/segment.rs` plus `gpt2/src/l
 
 ```mermaid
 flowchart TB
-    IN[inputs: model file, prompt, reply,<br/>positions start..end, incoming cache] --> H1[hash the model file<br/>and the incoming cache]
-    H1 --> L[for each position in start..end]
-    L --> E[token + position embedding]
-    E --> B[12 transformer layers]
-    B --> R{is this a reply position?}
-    R -- yes --> C[score all 50,257 tokens,<br/>check the top one is the next reply token]
-    R -- no --> L
-    C --> L
-    L -- done --> H2[hash the outgoing cache]
-    H2 --> OUT[public output: request fingerprint, start, end,<br/>incoming and outgoing cache fingerprints]
-
-    subgraph layer [one transformer layer]
+    IN["inputs<br/><small>model file · prompt · reply · positions · incoming cache</small>"] --> H1["hash the model and the incoming cache<br/><small>ties the proof to these exact weights</small>"]
+    H1 --> POS
+    subgraph POS ["for each position in the segment"]
         direction LR
-        N1[layer norm] --> QKV[query, key, value<br/>dot_f32] --> A[attention<br/>scores + mixing: dot_f32] --> O[output projection<br/>dot_f32] --> N2[layer norm] --> M[MLP up, GELU, down<br/>dot_f32]
+        E["embed token"] --> L["12 transformer layers<br/><small>every matmul through dot_f32</small>"] --> C{"reply position?"}
+        C -->|yes| T["top token must equal<br/>the next reply token"]
     end
+    POS --> H2["hash the outgoing cache"]
+    H2 --> OUT(["public output<br/><small>request hash · start · end · cache in · cache out</small>"])
+
+    classDef step fill:#e6f7ee,stroke:#1f9d55,color:#0b3d22,stroke-width:1.5px
+    classDef check fill:#fff4e5,stroke:#d97706,color:#5a3200,stroke-width:1.5px
+    classDef out fill:#1f9d55,stroke:#1f9d55,color:#ffffff
+    class IN,H1,E,L,H2 step
+    class C,T check
+    class OUT out
+    style POS fill:transparent,stroke:#1f9d55,stroke-width:1px,color:#1f9d55
 ```
 
 | Proven, inside the guest | Not trusted, on your machine |
