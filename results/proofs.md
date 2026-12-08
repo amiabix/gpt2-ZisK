@@ -5,7 +5,7 @@ that machine (every file the verifier depends on matches `keys/proving-key.sha25
 here was checked with `verify check-segment`. A proof is 412,800 bytes, whatever it holds, and
 checks in about half a second on a laptop with no GPU.
 
-## Current guest (sha256 `07a969cd…b49b`)
+## Current source, macOS build of the guest (sha256 `07a969cd…b49b`)
 
 These were proven with a macOS build of the guest. The pinned guest is now the Linux build
 (`99547af2…2ce4`, `scripts/build-guest.sh`): the same source and the same work, compiled by the Linux

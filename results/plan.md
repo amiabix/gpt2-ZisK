@@ -1,6 +1,6 @@
 # What one segment costs (planner, not a timed proof)
 
-`cargo-zisk execute` on the guest (sha256 `07a969cd…b49b`), with ZisK's planner splitting the run
+`cargo-zisk execute` on the guest (macOS build `07a969cd…b49b`, same source as the pinned Linux build), with ZisK's planner splitting the run
 into circuit instances. Trace cells = instances × rows per instance × columns, with columns taken
 from the stats of our proving key. These measure work; proof times are in `proofs.md`.
 

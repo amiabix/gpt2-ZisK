@@ -3,9 +3,10 @@
 #
 #   scripts/setup-key.sh ZISK_CHECKOUT OUT_DIR
 #
-# ZISK_CHECKOUT is a clone of https://github.com/amiabix/zisk at commit 41c591c. The key is
-# about 18 GB. On a 32-core, 30 GB machine it took 64 minutes. It's generated the same way every
-# time, so your files should hash exactly like keys/proving-key.sha256.
+# ZISK_CHECKOUT is a clone of https://github.com/amiabix/zisk at commit 41c591c. The key files
+# take about 18 GB, and ZisK adds about 85 GB of constant trees the first time it uses them, so
+# plan for 100 GB. On a 32-core, 30 GB machine the setup took 64 minutes. It's generated the same
+# way every time, so your files should hash exactly like keys/proving-key.sha256.
 set -eu
 zisk=$(cd "$1" && pwd)
 out=$(mkdir -p "$2" && cd "$2" && pwd)

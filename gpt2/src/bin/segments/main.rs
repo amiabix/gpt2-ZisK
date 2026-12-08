@@ -84,7 +84,8 @@ fn prepare(model: &[u8], prompt: &[u32], run: &Path, widths: [usize; 2]) -> Resu
     result
 }
 
-// Keep one immutable request prefix on disk for each active worker.
+// A worker's input file: the model, prompt and reply, written once, then each segment's cache
+// appended after `offset` and swapped as the worker moves on. Locked so two workers can't share it.
 struct JobInput {
     path: PathBuf,
     file: fs::File,
@@ -140,8 +141,8 @@ fn run_prover(
     let fds = [input.lock.as_raw_fd(), segment_lock.as_raw_fd()];
     let mut cmd = Command::new(prover);
     cmd.arg(&input.path).arg(output);
-    // Keep both flock descriptions alive across exec even if the worker dies.
-    // SAFETY: only async-signal-safe fcntl runs in the child on borrowed, live fds.
+    // The prover inherits both lock files, so the locks stay held while it runs, even if this
+    // worker dies. SAFETY: the child only clears close-on-exec on two open descriptors.
     unsafe {
         cmd.pre_exec(move || {
             for fd in fds {
