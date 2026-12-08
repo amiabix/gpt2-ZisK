@@ -10,7 +10,7 @@ set -eu
 : "${PROVING_KEY:?set to the proving key built by scripts/setup-key.sh}"
 
 # sha256 of the guest built from this repo (see README, "Build the guest")
-expected=da1f307483a2c8fb456b31e1c1d85b6e1c76308ff9fa8ec21126247d00742132
+expected=07a969cdef43ec0c3525da2c35a9ce456cd329909cdf787ffe7b4fabcc2eb49b
 actual=$(sha256sum < "$SEGMENT_ELF")
 if [ "${actual%% *}" != "$expected" ]; then
     echo "This isn't the guest this repo pins (sha256 $expected)" >&2

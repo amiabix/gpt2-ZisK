@@ -5,7 +5,7 @@ Two small keys pin down exactly what a valid proof is. The verifier has both bak
 | file | what it is |
 |---|---|
 | `final-key.json` | The final verification key of the ZisK setup with `dot_f32` (from `provingKey/zisk/vadcop_final/vadcop_final.verkey.json`). A proof made with any other setup won't match it. |
-| `program-key.json` | Our guest's program key: the root hash ZisK computes from the guest ELF (sha256 `da1f3074…2132`). A proof of any other program won't match it. |
+| `program-key.json` | Our guest's program key: the root hash ZisK computes from the guest ELF (sha256 `07a969cd…b49b`). A proof of any other program won't match it. |
 | `proving-key.sha256` | The sha256 of every file in the 18 GB proving key (922 files). |
 
 The proving key is too big for git, but you don't need ours: it's generated deterministically

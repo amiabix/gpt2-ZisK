@@ -31,14 +31,20 @@ impl<'a> Reader<'a> {
             .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
             .collect()
     }
-    /// A weight matrix, used in place (no copy): the model file is 500 MB, so we read it as
-    /// f32s right where it sits. That needs the file 8-byte aligned in memory.
-    fn matrix(&mut self, rows: usize, cols: usize) -> Matrix<'a> {
-        let bytes = self.take(rows * cols * 4);
+    /// `n` f32s used in place, no copy. The model file is 500 MB and the cache up to 75 MB, so
+    /// copying them out would cost a lot of steps; we read the f32s right where they sit instead.
+    /// That needs them 8-byte aligned in memory (the precompile reads whole 8-byte words).
+    fn in_place(&mut self, n: usize) -> &'a [f32] {
+        let bytes = self.take(n * 4);
         assert!(cfg!(target_endian = "little") && bytes.as_ptr().addr() % 8 == 0);
-        // Any 4 bytes are a valid f32, and `bytes` lives as long as the model file
-        let lanes = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), rows * cols) };
-        Matrix { lanes, cols }
+        // Any 4 bytes are a valid f32, and `bytes` lives as long as the input it came from
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), n) }
+    }
+    fn matrix(&mut self, rows: usize, cols: usize) -> Matrix<'a> {
+        Matrix {
+            lanes: self.in_place(rows * cols),
+            cols,
+        }
     }
     fn norm(&mut self) -> Norm {
         Norm(self.floats(WIDTH), self.floats(WIDTH))
@@ -92,19 +98,60 @@ impl Norm {
     }
 }
 
+/// One layer's key/value cache. The positions before this segment are read in place from the
+/// input (`*_old`); the ones this segment adds go in `*_new`. Together they're every key so far,
+/// then every value so far, one row of WIDTH per position.
+#[derive(Default)]
+struct Cache<'a> {
+    keys_old: &'a [f32],
+    keys_new: Vec<f32>,
+    values_old: &'a [f32],
+    values_new: Vec<f32>,
+}
+impl Cache<'_> {
+    fn keys(&self) -> impl Iterator<Item = &[f32]> {
+        self.keys_old
+            .chunks_exact(WIDTH)
+            .chain(self.keys_new.chunks_exact(WIDTH))
+    }
+    fn values(&self) -> impl Iterator<Item = &[f32]> {
+        self.values_old
+            .chunks_exact(WIDTH)
+            .chain(self.values_new.chunks_exact(WIDTH))
+    }
+}
+
+/// Hands every cache, as little-endian f32 bytes in the order segments pass them along (each
+/// layer's keys, then its values), to `out` piece by piece, without copying them into one buffer.
+fn cache_bytes(caches: &[Cache], out: &mut impl FnMut(&[u8])) {
+    fn bytes(v: &[f32]) -> &[u8] {
+        // Same memory, viewed as bytes; f32 is little-endian here (checked by `in_place`)
+        unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), v.len() * 4) }
+    }
+    for c in caches {
+        for part in [c.keys_old, &c.keys_new, c.values_old, &c.values_new] {
+            out(bytes(part))
+        }
+    }
+}
+
 /// Attention for one new position: each head scores the query against every cached key, turns
 /// the scores into shares that add up to 1 (softmax), and mixes the cached values by those shares.
-fn attention(query: &[f32], keys: &[f32], values: &[f32]) -> Vec<f32> {
+fn attention(query: &[f32], cache: &Cache) -> Vec<f32> {
+    // One pointer per cached position, gathered once: the loops below walk these thousands of
+    // times, and a plain list is much cheaper to walk than the old-then-new chain
+    let keys: Vec<&[f32]> = cache.keys().collect();
+    let values: Vec<&[f32]> = cache.values().collect();
     let mut ctx = vec![0.; WIDTH];
     for h in (0..WIDTH).step_by(HEAD) {
         let q = &query[h..h + HEAD];
         let mut scores: Vec<_> = keys
-            .chunks_exact(WIDTH)
+            .iter()
             .map(|k| dot(q, &k[h..h + HEAD]) / 8.) // 8 = √64, the usual scaling
             .collect();
         let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         for s in &mut scores {
-            *s = libm::expf(*s - max)
+            *s = exp_neg(*s - max)
         }
         let total = scores.iter().sum::<f32>();
         // Mixing is a dot product too: value j of this head is Σ share · value[j] over the cached
@@ -116,7 +163,7 @@ fn attention(query: &[f32], keys: &[f32], values: &[f32]) -> Vec<f32> {
         }
         let mut column = vec![0f32; shares.len()];
         for j in h..h + HEAD {
-            for (c, v) in column.iter_mut().zip(values.chunks_exact(WIDTH)) {
+            for (c, v) in column.iter_mut().zip(&values) {
                 *c = v[j]
             }
             ctx[j] = dot(&shares, &column);
@@ -137,13 +184,10 @@ struct Layer<'a> {
 
 pub struct Model<'a> {
     embed: Matrix<'a>, // token embeddings; also the final classifier (GPT-2 shares them)
-    positions: Vec<f32>,
+    positions: &'a [f32],
     layers: Vec<Layer<'a>>,
     final_norm: Norm,
 }
-
-/// One layer's key/value cache: every key so far, then every value so far.
-type Cache = (Vec<f32>, Vec<f32>);
 
 impl<'a> Model<'a> {
     /// Reads a model file written by `prepare`.
@@ -151,7 +195,7 @@ impl<'a> Model<'a> {
         let mut r = Reader(blob);
         assert_eq!(r.take(8), b"GPT2FP01");
         let embed = r.matrix(VOCAB, WIDTH);
-        let positions = r.floats(CONTEXT * WIDTH);
+        let positions = r.in_place(CONTEXT * WIDTH);
         let layers = (0..LAYERS)
             .map(|_| Layer {
                 ln1: r.norm(),
@@ -184,7 +228,7 @@ impl<'a> Model<'a> {
         assert!(
             !prompt.is_empty() && count > 0 && prompt.len().checked_add(count).unwrap() <= CONTEXT
         );
-        let mut caches: Vec<Cache> = (0..LAYERS).map(|_| Default::default()).collect();
+        let mut caches: Vec<Cache> = (0..LAYERS).map(|_| Cache::default()).collect();
         let mut reply = Vec::with_capacity(count);
         for pos in 0..prompt.len() + count - 1 {
             let token = if pos < prompt.len() {
@@ -210,11 +254,11 @@ impl<'a> Model<'a> {
             .enumerate()
             .map(|(i, &w)| w + self.positions[pos * WIDTH + i])
             .collect();
-        for (l, (keys, values)) in self.layers.iter().zip(caches.iter_mut()) {
+        for (l, cache) in self.layers.iter().zip(caches.iter_mut()) {
             let qkv = l.qkv.apply(&l.ln1.apply(&x));
-            keys.extend_from_slice(&qkv[WIDTH..2 * WIDTH]);
-            values.extend_from_slice(&qkv[2 * WIDTH..]);
-            let ctx = attention(&qkv[..WIDTH], keys, values);
+            cache.keys_new.extend_from_slice(&qkv[WIDTH..2 * WIDTH]);
+            cache.values_new.extend_from_slice(&qkv[2 * WIDTH..]);
+            let ctx = attention(&qkv[..WIDTH], cache);
             for (v, o) in x.iter_mut().zip(l.out.apply(&ctx)) {
                 *v += o
             }
@@ -222,7 +266,7 @@ impl<'a> Model<'a> {
             for a in &mut hidden {
                 let v = *a;
                 // GELU, in GPT-2's tanh form
-                *a = 0.5 * v * (1. + libm::tanhf(0.7978845608 * (v + 0.044715 * v * v * v)))
+                *a = 0.5 * v * one_plus_tanh(0.7978845608 * (v + 0.044715 * v * v * v))
             }
             for (v, o) in x.iter_mut().zip(l.down.apply(&hidden)) {
                 *v += o
@@ -243,9 +287,10 @@ impl<'a> Model<'a> {
 
     /// The work of one proof: positions `start..end` of a request whose reply is already known.
     ///
-    /// `incoming` is the key/value cache of positions `0..start` (from the segment before). The
-    /// function checks that the model really picks each reply token in this range, and returns
-    /// the cache of positions `0..end` for the next segment.
+    /// `incoming` is the key/value cache of positions `0..start` (from the segment before), read
+    /// in place. The function checks that the model really picks each reply token in this range,
+    /// then hands the cache of positions `0..end`, for the next segment, to `out` piece by piece
+    /// (the guest hashes it as it goes, so it's never copied into one big buffer).
     pub fn segment(
         &self,
         prompt: &[u32],
@@ -253,7 +298,8 @@ impl<'a> Model<'a> {
         start: usize,
         end: usize,
         incoming: &[u8],
-    ) -> Vec<u8> {
+        out: &mut impl FnMut(&[u8]),
+    ) {
         assert!(!prompt.is_empty() && !reply.is_empty());
         assert!(prompt.len().checked_add(reply.len()).unwrap() <= CONTEXT);
         assert!(prompt.iter().chain(reply).all(|&id| (id as usize) < VOCAB));
@@ -261,7 +307,11 @@ impl<'a> Model<'a> {
         assert_eq!(incoming.len(), start * LAYERS * WIDTH * 8);
         let mut reader = Reader(incoming);
         let mut caches: Vec<_> = (0..LAYERS)
-            .map(|_| (reader.floats(start * WIDTH), reader.floats(start * WIDTH)))
+            .map(|_| Cache {
+                keys_old: reader.in_place(start * WIDTH),
+                values_old: reader.in_place(start * WIDTH),
+                ..Default::default()
+            })
             .collect();
         for pos in start..end {
             let token = if pos < prompt.len() {
@@ -277,19 +327,8 @@ impl<'a> Model<'a> {
                 );
             }
         }
-        cache_bytes(caches)
+        cache_bytes(&caches, out)
     }
-}
-
-/// Every layer's keys then values, as little-endian f32 bytes: the layout segments pass along.
-fn cache_bytes(caches: Vec<Cache>) -> Vec<u8> {
-    let mut out = vec![];
-    for (keys, values) in caches {
-        for value in keys.into_iter().chain(values) {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    out
 }
 
 /// The dot product used everywhere: `Σ a[i]·b[i]`, with every product and the sum kept exact,
@@ -330,6 +369,94 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
             out: core::ptr::null_mut(),
         };
         unsafe { syscall_dot_f32(&params) }
+    }
+}
+
+/// `e^x` for `x <= 0`, within one unit in the last place.
+///
+/// Softmax and GELU need thousands of these per position, and the usual float `exp` costs about
+/// 1,200 steps in the guest because every float operation is emulated. This one uses only
+/// whole-number maths, which the guest runs natively: `e^x = 2^k · 2^f`, with `2^f` from a short
+/// fixed-point series and `2^k` placed straight into the float's exponent bits. The same code
+/// runs natively, so both sides get exactly the same bits.
+pub fn exp_neg(x: f32) -> f32 {
+    // Fixed-point constants with 62 fraction bits: ln 2, log2(e) and 1/k! for k = 0..=11
+    const LN2: u128 = 3196577161300663915;
+    const LOG2E: u128 = 6653256548922161246;
+    const INV_FACT: [u128; 12] = [
+        4611686018427387904,
+        4611686018427387904,
+        2305843009213693952,
+        768614336404564651,
+        192153584101141163,
+        38430716820228233,
+        6405119470038039,
+        915017067148291,
+        114377133393536,
+        12708570377060,
+        1270857037706,
+        115532457973,
+    ];
+    assert!(x <= 0.0);
+    if x < -110.0 {
+        return 0.0; // e^-110 is far below the smallest f32
+    }
+    // |x| as a whole number of 2^-40ths (anything smaller than that can't change the result)
+    let bits = x.to_bits();
+    let (exp, man) = (
+        (bits >> 23) & 0xff,
+        (bits & 0x7f_ffff) | if bits & 0x7f80_0000 != 0 { 1 << 23 } else { 0 },
+    );
+    let shift = exp as i32 - 150 + 40; // |x| = man · 2^(exp-150)
+    let a = if shift >= 0 {
+        u128::from(man) << shift
+    } else {
+        u128::from(man) >> -shift
+    };
+    // y = |x| · log2(e), also in 2^-40ths; then e^x = 2^-y = 2^k · 2^f with f in [0, 1)
+    let y = (a * LOG2E) >> 62;
+    let (whole, frac) = ((y >> 40) as i32, y & ((1 << 40) - 1));
+    let (mut k, f) = if frac == 0 {
+        (-whole, 0)
+    } else {
+        (-whole - 1, (1 << 40) - frac)
+    };
+    // 2^f = e^(f·ln 2), summed with Horner's rule in 62-bit fixed point; p is in [2^62, 2^63)
+    let z = (f * LN2) >> 40;
+    let mut p = INV_FACT[11];
+    for c in INV_FACT[..11].iter().rev() {
+        p = c + ((p * z) >> 62);
+    }
+    // Round p to the f32's 24 significant bits (fewer for a subnormal), to nearest, ties to even
+    let mut drop = 39;
+    if k < -126 {
+        drop += (-126 - k) as u32; // subnormal: the exponent is pinned, the significand shrinks
+        if drop >= 64 {
+            return 0.0;
+        }
+    }
+    let (mut m, rest, half) = (p >> drop, p & ((1 << drop) - 1), 1u128 << (drop - 1));
+    if rest > half || (rest == half && m & 1 == 1) {
+        m += 1;
+    }
+    if k < -126 {
+        return f32::from_bits(m as u32); // a subnormal (rounding up into the normals still works)
+    }
+    if m == 1 << 24 {
+        (m, k) = (1 << 23, k + 1);
+    }
+    f32::from_bits(((k + 127) as u32) << 23 | (m as u32 & 0x7f_ffff))
+}
+
+/// `1 + tanh(w)`, which is what GELU needs, within two units in the last place, written so
+/// nothing cancels:
+/// `2 / (1 + e^-2w)` for `w >= 0`, and `2t / (1 + t)` with `t = e^2w` for `w < 0`.
+pub fn one_plus_tanh(w: f32) -> f32 {
+    if w >= 0.0 {
+        2.0 / (1.0 + exp_neg(-2.0 * w))
+    } else {
+        let t = exp_neg(2.0 * w);
+        2.0 * t / (1.0 + t)
     }
 }
 
@@ -374,7 +501,7 @@ impl Model<'_> {
     pub fn generate_with_cache(&self, prompt: &[u32], count: usize) -> (Vec<u32>, Vec<u8>) {
         assert!(!prompt.is_empty() && count > 0 && prompt.len() + count <= CONTEXT);
         assert!(prompt.iter().all(|&id| (id as usize) < VOCAB));
-        let mut caches = vec![(Vec::new(), Vec::new()); LAYERS];
+        let mut caches: Vec<Cache> = (0..LAYERS).map(|_| Cache::default()).collect();
         let mut reply = Vec::with_capacity(count);
         for pos in 0..prompt.len() + count - 1 {
             let token = prompt
@@ -385,9 +512,57 @@ impl Model<'_> {
                 reply.push(next);
             }
         }
-        (reply, cache_bytes(caches))
+        let mut history = vec![];
+        cache_bytes(&caches, &mut |b| history.extend_from_slice(b));
+        (reply, history)
     }
 }
 
 #[cfg(not(target_os = "zkvm"))]
 pub mod segment_io;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Distance in units of the last place between two finite, non-negative f32s
+    fn ulps(a: f32, b: f32) -> u32 {
+        a.to_bits().abs_diff(b.to_bits())
+    }
+
+    #[test]
+    fn exp_neg_is_within_one_ulp() {
+        let (mut worst, mut exact, mut n) = (0, 0, 0);
+        // Every 1,024th f32 from 0 down to -110, plus the edges
+        let mut bits = 0x8000_0000u32;
+        while f32::from_bits(bits) >= -110.0 {
+            let x = f32::from_bits(bits);
+            let want = (f64::from(x)).exp() as f32; // f64 is far more precise than f32 here
+            let got = exp_neg(x);
+            let d = ulps(got, want);
+            worst = worst.max(d);
+            exact += (d == 0) as u32;
+            n += 1;
+            bits += 1024;
+        }
+        eprintln!("exp_neg: {n} inputs, {exact} exact, worst {worst} ulp");
+        assert!(worst <= 1);
+        assert_eq!(exp_neg(0.0), 1.0);
+        assert_eq!(exp_neg(-0.0), 1.0);
+        assert_eq!(exp_neg(-200.0), 0.0);
+    }
+
+    #[test]
+    fn one_plus_tanh_is_within_two_ulps() {
+        let (mut worst, mut n) = (0, 0);
+        for i in -2_000_000..=2_000_000 {
+            let w = i as f32 * 1e-5; // -20 .. 20, the range GELU sees and beyond
+            // 1 + tanh(w) = 2 / (1 + e^-2w), in f64 (no cancellation, unlike 1 + tanh in f64)
+            let want = (2.0 / (1.0 + (-2.0 * f64::from(w)).exp())) as f32;
+            worst = worst.max(ulps(one_plus_tanh(w), want));
+            n += 1;
+        }
+        eprintln!("one_plus_tanh: {n} inputs, worst {worst} ulp");
+        assert!(worst <= 2); // e^x's last-place error, then one rounded division
+    }
+}

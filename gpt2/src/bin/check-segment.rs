@@ -24,21 +24,39 @@ fn main() {
     };
     let (prompt, reply, range) = (ids(prompt), ids(reply), ids(range));
     let sha = |b: &[u8]| -> [u8; 32] { Sha256::digest(b).into() };
-    // The model reads its matrices in place, so it needs the blob 8-byte aligned
-    let words: Vec<u64> = blob
-        .chunks(8)
-        .map(|c| {
-            let mut w = [0u8; 8];
-            w[..c.len()].copy_from_slice(c);
-            u64::from_le_bytes(w)
-        })
-        .collect();
-    let blob = &unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 8) }
-        [..blob.len()];
+    // The model and the cache are read in place, so both need to sit 8-byte aligned
+    fn aligned(bytes: &[u8]) -> Vec<u64> {
+        bytes
+            .chunks(8)
+            .map(|c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(w)
+            })
+            .collect()
+    }
+    let view = |words: &[u64], len: usize| -> &[u8] {
+        let all =
+            unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 8) };
+        &all[..len]
+    };
+    let (blob_words, cache_words) = (aligned(blob), aligned(cache));
+    let (blob, cache) = (
+        view(&blob_words, blob.len()),
+        view(&cache_words, cache.len()),
+    );
     let model = gpt2::Model::read(blob);
-    let next = model.segment(&prompt, &reply, range[0] as usize, range[1] as usize, cache);
+    let mut next = Sha256::new();
+    let (start, end) = (range[0] as usize, range[1] as usize);
+    model.segment(&prompt, &reply, start, end, cache, &mut |b| next.update(b));
     let request = sha(&gpt2::claim(&sha(blob), &prompt, &reply));
-    let mut public = gpt2::segment_public(request, range[0], range[1], sha(cache), sha(&next));
+    let mut public = gpt2::segment_public(
+        request,
+        range[0],
+        range[1],
+        sha(cache),
+        next.finalize().into(),
+    );
     public.resize(256, 0);
     std::fs::write(std::env::args().nth(2).expect("output path"), public).unwrap();
 }

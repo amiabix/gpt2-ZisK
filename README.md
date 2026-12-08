@@ -15,8 +15,9 @@ A few things worth knowing up front:
   the benchmark's own scorer.
 - **The proofs are hash-based (STARKs).** There's no trusted setup and nothing secret: the keys are
   generated from public code, and you can rebuild them yourself and get the same bytes.
-- **Status:** the model, the new circuit and the proving key are done and checked. The first full
-  GPU proof is next; until then, costs below come from ZisK's own planner, not from timed proofs.
+- **Status:** real GPU proofs work: one position of the benchmark prompt proves in about 4.5
+  minutes on an RTX 5090, and the whole pipeline (split, prove, check) has run on real segments.
+  A complete 512-token reply hasn't been proven end to end yet; we estimate 8 to 10 GPU-hours.
 
 ## How it works, in one picture
 
@@ -88,6 +89,11 @@ and rounds once at the end. Ordinary float code rounds after every addition inst
 is a little more accurate and gives one well-defined answer, and on the benchmark it chooses
 exactly the same tokens as the reference.
 
+Two smaller changes made each position cheaper on top of that, up to 3× at the late positions. The key/value cache is read
+where it sits instead of being copied, and `e^x` (in softmax) and GELU's `tanh` are computed with
+whole-number maths instead of emulated floats, within 1 and 2 units in the last place. The replies
+didn't change by a single byte.
+
 The circuit is built on ZisK's experimental `dot_bf16` design and widened to FP32 inputs. It
 handles 2 multiply-adds per row in 168 columns. The details, including how it avoids overflowing
 the proof system's number field, are in [`docs/dot_f32.md`](docs/dot_f32.md). The code is on our
@@ -117,16 +123,24 @@ board's own `iproofs` harness at revision `5063f86`:
 
 These replies come from the native run, which uses the same arithmetic the guest proves.
 
-**Cost of one segment**, from ZisK's planner on the final guest (`results/plan.md`), for a segment
-holding a single position:
+**Proofs** (`results/proofs.md`), on 1× RTX 5090, each checked by our verifier:
+
+| | |
+|---|---|
+| last position of the benchmark prompt (current guest) | **271.3 s** |
+| proof size | 412,800 bytes, whatever it holds |
+| checking a proof | about 0.5 s on a laptop, no GPU, no model |
+| full pipeline on real segments (earlier guest) | positions 0..8 in 313.6 s, 1,015..1,022 in 589.9 s |
+
+**Cost of one segment** (`results/plan.md`), from ZisK's planner, for a segment holding one position:
 
 | | steps | trace cells | biggest part |
 |---|---|---|---|
-| position 0 (first) | 155,013,711 | 101 G | hashing the 498 MB model, 68 G |
-| position 1,022 (last) | 912,313,105 | 205 G | hashing model + caches, 89 G |
+| position 0 | 94,521,681 | 91 G | hashing the 498 MB model, 68 G |
+| position 1,022 | 303,215,602 | 141 G | hashing model + caches, 89 G |
 
 The hashing is paid once per segment, whatever its length, so longer segments make each position
-cheaper. Proving times will go here once the GPU runs are done.
+cheaper. One segment holds at most about 4.3 billion steps (a limit in ZisK's GPU prover).
 
 ## Reproduce it
 
@@ -147,7 +161,7 @@ git clone https://github.com/amiabix/zisk && git -C zisk checkout 41c591c
 (cd zisk && cargo build --release --bin cargo-zisk --bin cargo-zisk-dev)
 (cd gpt2 && ../zisk/target/release/cargo-zisk build --release --bin segment)
 sha256sum gpt2/target/elf/riscv64ima-zisk-zkvm-elf/release/segment
-# da1f307483a2c8fb456b31e1c1d85b6e1c76308ff9fa8ec21126247d00742132
+# 07a969cdef43ec0c3525da2c35a9ce456cd329909cdf787ffe7b4fabcc2eb49b
 ```
 
 **3. Check fidelity** (native, about 17 minutes per prompt; run them in parallel if you can). The
@@ -161,17 +175,22 @@ python scripts/score.py BOARD_CHECKOUT prompts.jsonl replies.jsonl
 ```sh
 scripts/setup-key.sh zisk keydir
 zisk/target/release/cargo-zisk-dev program-setup -e gpt2/target/elf/riscv64ima-zisk-zkvm-elf/release/segment -k keydir/provingKey
-# Root hash: [14272890677394003625, 12213509465596159516, 9581727270738929461, 13217050892007404901]
+# Root hash: [9437780527671280731, 9979757819583054785, 7468585646066098248, 12456129880187632704]
 ```
 That root hash is the program key in `keys/program-key.json`.
 
 **5. Prove and verify.** `segments prepare` runs the request natively and plans the segments;
 each `segments worker` proves its share and checks every proof as it goes; `verify` checks the
-whole request. Build `cargo-zisk-dev` on the GPU machine with GPU support. This step hasn't been
-run end to end yet (the first GPU proof is next), so treat these commands as the plan, not a
-tested recipe.
+whole request. Widths of 16 positions per segment for the prompt and 14 for the reply stay under
+the 4.3-billion-step limit. The pipeline has run on real segments, but not yet on a whole reply.
+
+On the GPU machine, build `cargo-zisk-dev` there with GPU support, and give ZisK the two paths it
+looks for when it prepares a new guest:
 ```sh
-gpt2/target/release/segments prepare model.fp32 prompt.json run 32 32
+mkdir -p ~/.zisk/bin && ln -s "$PWD/zisk" ~/.zisk/zisk && ln -s "$PWD/zisk/target/release/libziskclib.a" ~/.zisk/bin/
+```
+```sh
+gpt2/target/release/segments prepare model.fp32 prompt.json run 16 14
 ZISK_PROVER=zisk/target/release/cargo-zisk-dev SEGMENT_ELF=... PROVING_KEY=keydir/provingKey \
   gpt2/target/release/segments worker model.fp32 run 0 1 scripts/prove-segment.sh verifier/target/release/verify
 verifier/target/release/verify request prompt.json run/reply.json run/segment-*/proof.bin
@@ -185,7 +204,7 @@ gpt2/        the model (lib.rs), the guest (bin/segment.rs) and the native tools
 verifier/    `verify`: checks proofs with the two keys baked in
 keys/        the final key, the program key and the hash of every proving-key file
 scripts/     key setup, the prover wrapper, the board's scorer
-results/     fidelity replies and score, step counts and plans
+results/     fidelity replies and score, GPU proof times, step counts and plans
 docs/        how dot_f32 works
 ```
 
