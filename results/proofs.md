@@ -7,6 +7,11 @@ checks in about half a second on a laptop with no GPU.
 
 ## Current guest (sha256 `07a969cd…b49b`)
 
+These were proven with a macOS build of the guest. The pinned guest is now the Linux build
+(`99547af2…2ce4`, `scripts/build-guest.sh`): the same source and the same work, compiled by the Linux
+build of ZisK's toolchain, so the times carry over, but these proof files don't verify under the
+current program key.
+
 | what | positions | steps | proof time |
 |---|---|---|---|
 | board prompt #1 | 0 | 95 M | 197.4 s |

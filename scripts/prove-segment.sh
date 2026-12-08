@@ -9,8 +9,8 @@ set -eu
 : "${SEGMENT_ELF:?set to the guest ELF (gpt2/target/elf/.../release/segment)}"
 : "${PROVING_KEY:?set to the proving key built by scripts/setup-key.sh}"
 
-# sha256 of the guest built from this repo (see README, "Build the guest")
-expected=07a969cdef43ec0c3525da2c35a9ce456cd329909cdf787ffe7b4fabcc2eb49b
+# sha256 of the guest built by scripts/build-guest.sh (see README, "Build the guest")
+expected=99547af27c3fd3ea0b45587e39cbaca33329714d5c4dd311a38c6c59fcd42ce4
 actual=$(sha256sum < "$SEGMENT_ELF")
 if [ "${actual%% *}" != "$expected" ]; then
     echo "This isn't the guest this repo pins (sha256 $expected)" >&2

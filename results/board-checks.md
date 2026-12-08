@@ -8,7 +8,9 @@ with no model and no GPU. We ran the same checks with our verifier on our own GP
 **Scope:** these are segment proofs of board prompt #1 (one position each), not a whole proven
 reply, and not the board's harness. The board runs its checks itself on full replies.
 
-Proofs used (current guest `07a969cd…b49b`, 1× RTX 5090):
+Proofs used (1× RTX 5090). They were made with the macOS build of the guest (`07a969cd…b49b`), which
+was pinned at the time; the pinned guest is now the Linux build (`99547af2…2ce4`), so rerunning these
+checks needs new proofs of it:
 
 | proof | what | proof time |
 |---|---|---|

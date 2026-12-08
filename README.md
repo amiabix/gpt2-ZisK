@@ -165,15 +165,17 @@ gpt2/target/release/prepare model.safetensors model.fp32
 # prints: model sha256 c4bad49dbe0d67c054a1d57e9b49b69e9f3d61b8902333954c70e1905eaddb2f
 ```
 
-**2. Build the guest** with `cargo-zisk` from our fork (same commit as `gpt2/Cargo.toml`), using
-ZisK's Rust toolchain:
+**2. Build the guest** on Linux x86_64 with `cargo-zisk` from our fork (same commit as
+`gpt2/Cargo.toml`) and ZisK's Rust toolchain `zisk-4.1.0`. ZisK's toolchain differs between
+platforms, so a macOS build gives a different ELF that the keys don't accept.
 ```sh
 git clone https://github.com/amiabix/zisk && git -C zisk checkout 41c591c
 (cd zisk && cargo build --release --bin cargo-zisk --bin cargo-zisk-dev)
-(cd gpt2 && ../zisk/target/release/cargo-zisk build --release --bin segment)
-sha256sum gpt2/target/elf/riscv64ima-zisk-zkvm-elf/release/segment
-# 07a969cdef43ec0c3525da2c35a9ce456cd329909cdf787ffe7b4fabcc2eb49b
+zisk/target/release/cargo-zisk toolchain install
+CARGO_ZISK=zisk/target/release/cargo-zisk scripts/build-guest.sh
+# 99547af27c3fd3ea0b45587e39cbaca33329714d5c4dd311a38c6c59fcd42ce4
 ```
+We got that same hash on two different Linux machines.
 
 **3. Check fidelity** (native, about 17 minutes per prompt; run them in parallel if you can). The
 prompts come from the board: `iproofs level prompts gpt-2`.
@@ -186,7 +188,7 @@ python scripts/score.py BOARD_CHECKOUT prompts.jsonl replies.jsonl
 ```sh
 scripts/setup-key.sh zisk keydir
 zisk/target/release/cargo-zisk-dev program-setup -e gpt2/target/elf/riscv64ima-zisk-zkvm-elf/release/segment -k keydir/provingKey
-# Root hash: [9437780527671280731, 9979757819583054785, 7468585646066098248, 12456129880187632704]
+# Root hash: [4958832916022408966, 2593207614550308616, 5471926406878376713, 8085265057357259066]
 ```
 That root hash is the program key in `keys/program-key.json`.
 
