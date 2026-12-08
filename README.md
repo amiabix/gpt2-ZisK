@@ -194,7 +194,7 @@ mkdir -p ~/.zisk/bin && ln -s "$PWD/zisk" ~/.zisk/zisk && ln -s "$PWD/zisk/targe
 gpt2/target/release/segments prepare model.fp32 prompt.json run 16 14
 ZISK_PROVER=zisk/target/release/cargo-zisk-dev SEGMENT_ELF=... PROVING_KEY=keydir/provingKey \
   gpt2/target/release/segments worker model.fp32 run 0 1 scripts/prove-segment.sh verifier/target/release/verify
-verifier/target/release/verify request prompt.json run/reply.json run/segment-*/proof.bin
+verifier/target/release/verify request "$(cat gpt2/model.digest)" prompt.json run/reply.json run/segment-*/proof.bin
 ```
 
 ## What's in here

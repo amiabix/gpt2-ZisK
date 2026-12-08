@@ -34,7 +34,7 @@ def request(model_hex, p, r):
 
 # Our digest must agree with the verifier's own, and with the honest proof's outputs
 ours = request(model_sha, prompt, reply)
-theirs = subprocess.run([verify, "digest", prompt_path, reply_path], capture_output=True, text=True)
+theirs = subprocess.run([verify, "digest", model_sha, prompt_path, reply_path], capture_output=True, text=True)
 assert theirs.stdout.strip() == ours.hex() and honest_out[:32] == ours, "digest mismatch"
 
 work = tempfile.mkdtemp()  # empty folder: no model, nothing else

@@ -1,12 +1,15 @@
 //! Checks the proofs for a GPT-2 request. You don't need the model, a GPU or anything secret:
 //! just the prompt, the reply and the proof files.
 //!
-//!     verify digest PROMPT.json REPLY.json             # the request fingerprint the proofs commit to
-//!     verify check-segment EXPECTED.public PROOF       # one proof, against the outputs it should have
-//!     verify request PROMPT.json REPLY.json PROOF...   # a whole request: every segment, in order
+//!     verify digest MODEL_SHA256 PROMPT.json REPLY.json            # the request fingerprint
+//!     verify check-segment EXPECTED.public PROOF                    # one proof, against its outputs
+//!     verify request MODEL_SHA256 PROMPT.json REPLY.json PROOF...   # a whole request, in order
 //!
-//! Two keys are baked in from `keys/`: the final key of the ZisK setup with dot_f32, and the
-//! program key of our guest. A proof made with any other setup or program is rejected.
+//! MODEL_SHA256 is the commitment to the weights: the SHA-256 of the model file, in hex. It comes
+//! from the caller, who decides which model they trust (for the pinned GPT-2 it's in
+//! `gpt2/model.digest`). Two keys are baked in from `keys/`: the final key of the ZisK setup with
+//! dot_f32, and the program key of our guest. A proof made with any other setup or program is
+//! rejected.
 use gpt2::{VOCAB, claim};
 use sha2::{Digest, Sha256};
 use std::{env, fs};
@@ -15,7 +18,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const FINAL_KEY: &str = include_str!("../../keys/final-key.json");
 const PROGRAM_KEY: &str = include_str!("../../keys/program-key.json");
-const MODEL_SHA256: &str = include_str!("../../gpt2/model.digest");
 
 fn tokens(path: &str) -> Result<Vec<u32>> {
     let ids: Vec<u32> = serde_json::from_slice(&fs::read(path)?)?;
@@ -26,8 +28,11 @@ fn tokens(path: &str) -> Result<Vec<u32>> {
 }
 
 /// The request fingerprint: SHA-256 of the model fingerprint, the prompt and the reply.
-fn request_digest(prompt: &[u32], reply: &[u32]) -> Result<[u8; 32]> {
-    let hex = MODEL_SHA256.trim();
+fn request_digest(model_sha256: &str, prompt: &[u32], reply: &[u32]) -> Result<[u8; 32]> {
+    let hex = model_sha256.trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("the model commitment must be a SHA-256 in hex (64 characters)".into());
+    }
     let mut model = [0u8; 32];
     for (i, byte) in model.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
@@ -95,8 +100,8 @@ impl Chain {
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
-        [op, prompt, reply] if op == "digest" => {
-            for byte in request_digest(&tokens(prompt)?, &tokens(reply)?)? {
+        [op, model, prompt, reply] if op == "digest" => {
+            for byte in request_digest(model, &tokens(prompt)?, &tokens(reply)?)? {
                 print!("{byte:02x}");
             }
             println!();
@@ -106,9 +111,9 @@ fn main() -> Result<()> {
                 return Err("the proof's outputs differ from the expected ones".into());
             }
         }
-        [op, prompt, reply, proofs @ ..] if op == "request" && !proofs.is_empty() => {
+        [op, model, prompt, reply, proofs @ ..] if op == "request" && !proofs.is_empty() => {
             let (prompt, reply) = (tokens(prompt)?, tokens(reply)?);
-            let digest = request_digest(&prompt, &reply)?;
+            let digest = request_digest(model, &prompt, &reply)?;
             // The model runs on every token but the last, so positions 0..1023
             let end = u32::try_from(prompt.len() + reply.len() - 1)?;
             let mut chain = Chain::new();
@@ -122,11 +127,10 @@ fn main() -> Result<()> {
             );
         }
         _ => {
-            return Err(
-                "usage: verify digest PROMPT REPLY | check-segment EXPECTED.public PROOF \
-                        | request PROMPT REPLY PROOF..."
-                    .into(),
-            );
+            return Err("usage: verify digest MODEL_SHA256 PROMPT REPLY \
+                        | check-segment EXPECTED.public PROOF \
+                        | request MODEL_SHA256 PROMPT REPLY PROOF..."
+                .into());
         }
     }
     Ok(())
@@ -162,9 +166,13 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_binds_prompt_and_reply_separately() {
-        let a = request_digest(&[1, 2], &[3]).unwrap();
-        assert_ne!(a, request_digest(&[1], &[2, 3]).unwrap());
-        assert_ne!(a, request_digest(&[1, 2], &[4]).unwrap());
+    fn the_digest_binds_model_prompt_and_reply() {
+        let model = include_str!("../../gpt2/model.digest");
+        let other = "00".repeat(32);
+        let a = request_digest(model, &[1, 2], &[3]).unwrap();
+        assert_ne!(a, request_digest(&other, &[1, 2], &[3]).unwrap());
+        assert_ne!(a, request_digest(model, &[1], &[2, 3]).unwrap());
+        assert_ne!(a, request_digest(model, &[1, 2], &[4]).unwrap());
+        assert!(request_digest("not hex", &[1], &[2]).is_err());
     }
 }
